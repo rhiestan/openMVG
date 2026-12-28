@@ -7,3 +7,7 @@
 [submodule "src/dependencies/cereal"]
 	path = src/dependencies/cereal
 	url = https://github.com/rhiestan/cereal.git
+[submodule "src/third_party/LeanSIFT/third_party/highway"]
+	path = src/third_party/LeanSIFT/third_party/highway
+	url = https://github.com/google/highway.git
+	shallow = true

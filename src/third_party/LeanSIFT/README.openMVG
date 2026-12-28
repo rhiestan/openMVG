@@ -1,12 +1,15 @@
 Project: LeanSift
 URL: https://github.com/rhiestan/LeanSIFT
 License: BSD-2-Clause
-Upstream commit: 94ea995f9a1caeceeb0a8b2ab18a59d9114a92e6
+Upstream commit: e6047abd679d48049e8248cd2ff0656d8fb0aa14
 
 Only the library is vendored (CMakeLists.txt, cmake/, include/, src/); the
-tests, tools and their support code are not. Google Highway, its only
-dependency, is fetched by CMake (FetchContent); set
-FETCHCONTENT_SOURCE_DIR_HWY to a local Highway 1.4.0 checkout to build offline.
+tests, tools and their support code are not. The vendored files are unmodified.
+
+Google Highway, its only dependency, is a git submodule of openMVG at
+third_party/highway (version 1.4.0, the commit upstream uses), where LeanSift
+expects it. Check it out with: git submodule update --init --recursive
+When updating LeanSift, move the submodule to the commit upstream uses.
 
 Used by nonFree/sift/SIFT_describer.hpp (the "SIFT" image describer) in place
 of VLFeat's SIFT.

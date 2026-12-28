@@ -66,6 +66,7 @@ int main(int argc, char **argv)
   std::string sSfM_Data_Filename;
   std::string sOutDir = "";
   bool bUpRight = false;
+  bool bLocalContrast = false;
   std::string sImage_Describer_Method = "SIFT";
   bool bForce = false;
   std::string sFeaturePreset = "";
@@ -79,6 +80,7 @@ int main(int argc, char **argv)
   // Optional
   cmd.add( make_option('m', sImage_Describer_Method, "describerMethod") );
   cmd.add( make_option('u', bUpRight, "upright") );
+  cmd.add( make_option('c', bLocalContrast, "localContrast") );
   cmd.add( make_option('f', bForce, "force") );
   cmd.add( make_option('p', sFeaturePreset, "describerPreset") );
 
@@ -103,6 +105,8 @@ int main(int argc, char **argv)
         << "   AKAZE_FLOAT: AKAZE with floating point descriptors,\n"
         << "   AKAZE_MLDB:  AKAZE with binary descriptors\n"
         << "[-u|--upright] Use Upright feature 0 or 1\n"
+        << "[-c|--localContrast] Boost the local contrast before SIFT 0 or 1\n"
+        << "  (more features on smooth surfaces, but slower; only for SIFT)\n"
         << "[-p|--describerPreset]\n"
         << "  (used to control the Image_describer configuration):\n"
         << "   NORMAL (default),\n"
@@ -124,6 +128,7 @@ int main(int argc, char **argv)
     << "--outdir " << sOutDir << "\n"
     << "--describerMethod " << sImage_Describer_Method << "\n"
     << "--upright " << bUpRight << "\n"
+    << "--localContrast " << bLocalContrast << "\n"
     << "--describerPreset " << (sFeaturePreset.empty() ? "NORMAL" : sFeaturePreset) << "\n"
     << "--force " << bForce << "\n"
 #ifdef OPENMVG_USE_OPENMP
@@ -131,6 +136,13 @@ int main(int argc, char **argv)
 #endif
     ;
 
+
+  if (bLocalContrast && sImage_Describer_Method != "SIFT")
+  {
+    OPENMVG_LOG_ERROR << "The option --localContrast is only available for the method SIFT, not for "
+      << sImage_Describer_Method << ".";
+    return EXIT_FAILURE;
+  }
 
   if (sOutDir.empty())
   {
@@ -184,6 +196,21 @@ int main(int argc, char **argv)
         << "Cannot dynamically allocate the Image_describer interface.";
       return EXIT_FAILURE;
     }
+
+    // The loaded settings are used, not those of the command line
+    const auto * sift_describer = dynamic_cast<const SIFT_Image_describer *>(image_describer.get());
+    const bool bLoadedLocalContrast = sift_describer && sift_describer->GetParams()._local_contrast;
+    if (cmd.used('c') && bLoadedLocalContrast != bLocalContrast)
+    {
+      OPENMVG_LOG_WARNING << "--localContrast " << bLocalContrast
+        << " is ignored: the existing image_describer.json uses local contrast "
+        << bLoadedLocalContrast << "; use -f 1 to recompute.";
+    }
+    else if (bLoadedLocalContrast && !cmd.used('c'))
+    {
+      OPENMVG_LOG_INFO
+        << "using local contrast from the existing image_describer.json; use -f 1 to recompute";
+    }
   }
   else
   {
@@ -191,8 +218,9 @@ int main(int argc, char **argv)
     // Don't use a factory, perform direct allocation
     if (sImage_Describer_Method == "SIFT")
     {
-      image_describer.reset(new SIFT_Image_describer
-        (SIFT_Image_describer::Params(), !bUpRight));
+      SIFT_Image_describer::Params params;
+      params._local_contrast = bLocalContrast;
+      image_describer.reset(new SIFT_Image_describer(params, !bUpRight));
     }
     else
     if (sImage_Describer_Method == "SIFT_ANATOMY")

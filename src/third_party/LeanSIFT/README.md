@@ -1,5 +1,7 @@
 # LeanSift
 
+[![CI](https://github.com/rhiestan/LeanSIFT/actions/workflows/ci.yml/badge.svg)](https://github.com/rhiestan/LeanSIFT/actions/workflows/ci.yml)
+
 Fast SIFT feature extraction for CPUs, compatible with [VLFeat](https://www.vlfeat.org/)'s
 SIFT. LeanSift computes the same keypoints and descriptors as VLFeat (up to
 floating-point differences) and uses SIMD on every stage and all CPU cores.
@@ -8,8 +10,8 @@ floating-point differences) and uses SIMD on every stage and all CPU cores.
   descriptor as VLFeat's `vl_sift`, with the same parameters, coordinate conventions
   and output order. Tested against VLFeat on every build.
 - **Fast:** portable SIMD through [Google Highway](https://github.com/google/highway)
-  (SSE4, AVX2, AVX-512, NEON, ...; the best version is chosen at run time; so far
-  tested on AVX2),
+  (SSE4, AVX2, AVX-512, NEON, SVE, ...; the best version is chosen at run time;
+  tested on x86-64 and ARM64),
   a cache-friendly streaming scale space and multi-threading.
 - **Lean:** C++17, one dependency (Highway), BSD-2-Clause licence.
 
@@ -112,7 +114,50 @@ Results are identical for any number of threads.
 `levels_per_octave`, `peak_threshold`, `edge_threshold`, `norm_threshold`,
 `magnification`, `window_size`, plus `max_orientations`, `upright` and
 `compute_descriptors`. The default peak threshold is COLMAP's (0.02 / 3); VLFeat's own
-default is 0.
+default is 0. The `contrast_*` parameters are an extension, described next.
+
+### Local contrast normalization
+
+SIFT finds few keypoints on smooth surfaces with little texture. As an option that VLFeat
+does not have, LeanSift can first normalize the local contrast of the image (a Wallis
+filter); keypoints and descriptors are then computed on the filtered image:
+
+```cpp
+params.contrast_normalization = true;  // off by default
+```
+
+| parameter | default | meaning |
+|---|---|---|
+| `contrast_normalization` | `false` | switches the filter on |
+| `contrast_window_size` | 0.01 | standard deviation of the Gaussian window, as a fraction of the longer image side |
+| `contrast_target_stddev` | 50 / 255 | local standard deviation to aim for (image in [0, 1]) |
+| `contrast_max_gain` | 12 | upper limit of the gain |
+
+On a 6220x4141 photo of the ETH3D scene "Pipes", which has many plain surfaces (first
+octave 0, peak threshold 0.01 / 3), it raises the number of keypoints from 13871 to 45041.
+
+The filter also has downsides:
+
+- It amplifies noise along with weak texture, by up to `contrast_max_gain`, so some of the
+  additional keypoints are not repeatable.
+- More keypoints make the extraction and especially the matching slower, and need more
+  memory.
+- `peak_threshold` and `Keypoint::response` refer to the filtered image, and the results
+  can no longer be compared with VLFeat's.
+
+Use the same setting for all images that are matched with each other. Time of the filter
+alone, on the machine described above (8-bit input, median of 11 runs):
+
+| size | 1 thread | 16 threads | share of the extraction (default parameters), 1 / 16 threads |
+|---|---|---|---|
+| 640x478 | 6.8 ms | 1.4 ms | 9.0 % / 14.7 % |
+| 4000x3000 | 25 ms | 5.3 ms | 1.0 % / 2.1 % |
+| 6220x4141 | 40 ms | 11.5 ms | 1.3 % / 2.8 % |
+
+With first octave 0 the extraction itself is faster, so the share is larger: 4.7 % / 10.8 %
+for the 6220x4141 photo. The additional keypoints usually cost more than the filter: with
+the settings of the keypoint counts above, the whole extraction of that photo takes 827 ms
+instead of 443 ms on one thread, and 96 ms instead of 62 ms on 16 threads.
 
 ### Conventions
 
@@ -124,19 +169,53 @@ keypoint with several orientations appears once per orientation.
 
 ## Building
 
-Requires CMake 3.21 and a C++17 compiler (tested with MSVC 2022 and clang-cl 22).
-Highway is fetched automatically (or use `-DLSIFT_USE_SYSTEM_HWY=ON`).
+Requires CMake 3.21 and a C++17 compiler. Continuous integration builds and tests
+LeanSift with clang-cl on Windows x64, GCC on Linux x64 and ARM64, and Apple Clang
+on macOS ARM64; MSVC 2022 and clang-cl 22 are tested locally.
+
+Highway and VLFeat (the reference) are git submodules, so clone with
+`--recursive` (or run `git submodule update --init --recursive` in an existing clone);
+the build needs no network access. `-DLSIFT_USE_SYSTEM_HWY=ON` uses an installed
+Highway instead.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+git clone --recursive https://github.com/rhiestan/LeanSIFT.git LeanSift
+cmake -S LeanSift -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ctest --test-dir build
 ```
 
-The tests and tools also fetch VLFeat (the reference), GoogleTest and stb_image;
-`-DLSIFT_VLFEAT_SOURCE_DIR=path` uses a local VLFeat checkout instead. Turn them off
-with `-DLSIFT_BUILD_TESTS=OFF -DLSIFT_BUILD_TOOLS=OFF` to build only the library.
+Only the tests and tools use VLFeat, doctest and stb_image (the last two are included
+in `third_party`); `-DLSIFT_VLFEAT_SOURCE_DIR=path` uses another VLFeat checkout.
+Turn them off with `-DLSIFT_BUILD_TESTS=OFF -DLSIFT_BUILD_TOOLS=OFF` to build only
+the library. A project that adds LeanSift with `FetchContent` and only needs the
+library can skip VLFeat with `GIT_SUBMODULES "third_party/highway"`.
 Clang (or clang-cl on Windows) usually gives the fastest code.
+
+The tests compare every SIMD target the CPU supports with VLFeat (e.g. SSE2 to AVX2
+on an AVX2 CPU). To also test the targets it lacks, pass an emulator:
+`-DLSIFT_SDE=path/to/sde64` (or `sde.exe`) runs the test under
+[Intel SDE](https://www.intel.com/content/www/us/en/developer/articles/tool/software-development-emulator.html)
+for the AVX-512 targets, and `-DLSIFT_QEMU=path/to/qemu-aarch64` runs it under QEMU
+with 128-, 256- and 512-bit SVE on ARM64. The CI does both.
+
+#### Fuzzing
+
+`fuzz/fuzz_extract.cpp` is a [libFuzzer](https://llvm.org/docs/LibFuzzer.html) target that
+varies the image, its format and the parameters. Besides running with AddressSanitizer and
+UndefinedBehaviorSanitizer, it checks that the features are valid, that the input image is
+not changed, and that the result is the same for any number of threads and for 8-bit and
+float input. It needs Clang (not clang-cl):
+
+```sh
+cmake -S LeanSift -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Release -DLSIFT_BUILD_FUZZER=ON \
+  -DLSIFT_BUILD_TESTS=OFF -DLSIFT_BUILD_TOOLS=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build-fuzz
+mkdir corpus
+build-fuzz/fuzz/lsift_fuzz -max_len=4096 -len_control=0 -max_total_time=600 -fork=8 corpus
+```
+
+An input that fails is saved as `crash-...`; run `lsift_fuzz crash-...` to repeat it.
 
 After `cmake --install`, use the library with `find_package(LeanSift)` and
 `target_link_libraries(app PRIVATE LeanSift::lsift)`.
@@ -144,9 +223,11 @@ After `cmake --install`, use the library with `find_package(LeanSift)` and
 ### Tools
 
 - `lsift [options] image [out.txt]` extracts features and writes them as text
-  (`x y sigma angle` and 128 descriptor bytes per line).
+  (`x y sigma angle` and 128 descriptor bytes per line). `--normalize-contrast` turns on
+  the local contrast normalization.
 - `lsift_bench [--threads N] [--repeat N] [--u8] image...` compares speed and output
-  with VLFeat (`--u8` passes 8-bit instead of float images to LeanSift).
+  with VLFeat (`--u8` passes 8-bit instead of float images to LeanSift). With
+  `--normalize-contrast` it also times the contrast normalization alone, and skips VLFeat.
 - `lsift_microbench` measures single kernels (development aid).
 - `-DLSIFT_PROFILE=ON` makes the library print the time of each phase.
 

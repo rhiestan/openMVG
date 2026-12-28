@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "hwy/cache_control.h"
 #include "hwy/highway.h"
@@ -215,6 +216,79 @@ void DownsampleRowImpl(const float* in, int w_out, float* out) {
     hn::Store(even, d, out + x);
   }
   for (; x < w_out; ++x) out[x] = in[2 * x];
+}
+
+// ---------------------------------------------------------------------------
+// Local contrast normalization
+// ---------------------------------------------------------------------------
+
+void AccumulateMomentsImpl(const float* HWY_RESTRICT in, const float* HWY_RESTRICT ref, int n,
+                           float* HWY_RESTRICT s1, float* HWY_RESTRICT s2) {
+  const DF d;
+  const int N = static_cast<int>(hn::Lanes(d));
+  for (int x = 0; x < n; x += N) {
+    const VF diff = hn::Sub(hn::Load(d, in + x), hn::Load(d, ref + x));
+    hn::Store(hn::Add(hn::Load(d, s1 + x), diff), d, s1 + x);
+    hn::Store(hn::MulAdd(diff, diff, hn::Load(d, s2 + x)), d, s2 + x);
+  }
+}
+
+void ConvolveSymmetricImpl(const double* HWY_RESTRICT in, std::ptrdiff_t step, const double* HWY_RESTRICT kernel,
+                           int radius, int n, double* HWY_RESTRICT out) {
+  int x = 0;
+#if HWY_HAVE_FLOAT64
+  const hn::ScalableTag<double> d;
+  const int N = static_cast<int>(hn::Lanes(d));
+  const auto k0 = hn::Set(d, kernel[0]);
+  for (; x + 4 * N <= n; x += 4 * N) {
+    const double* c = in + x;
+    auto a0 = hn::Mul(k0, hn::LoadU(d, c));
+    auto a1 = hn::Mul(k0, hn::LoadU(d, c + N));
+    auto a2 = hn::Mul(k0, hn::LoadU(d, c + 2 * N));
+    auto a3 = hn::Mul(k0, hn::LoadU(d, c + 3 * N));
+    for (int j = 1; j <= radius; ++j) {
+      const double* a = c - j * step;
+      const double* b = c + j * step;
+      const auto k = hn::Set(d, kernel[j]);
+      a0 = hn::MulAdd(k, hn::Add(hn::LoadU(d, a), hn::LoadU(d, b)), a0);
+      a1 = hn::MulAdd(k, hn::Add(hn::LoadU(d, a + N), hn::LoadU(d, b + N)), a1);
+      a2 = hn::MulAdd(k, hn::Add(hn::LoadU(d, a + 2 * N), hn::LoadU(d, b + 2 * N)), a2);
+      a3 = hn::MulAdd(k, hn::Add(hn::LoadU(d, a + 3 * N), hn::LoadU(d, b + 3 * N)), a3);
+    }
+    hn::StoreU(a0, d, out + x);
+    hn::StoreU(a1, d, out + x + N);
+    hn::StoreU(a2, d, out + x + 2 * N);
+    hn::StoreU(a3, d, out + x + 3 * N);
+  }
+#endif
+  for (; x < n; ++x) {
+    double sum = kernel[0] * in[x];
+    for (int j = 1; j <= radius; ++j) sum += kernel[j] * (in[x - j * step] + in[x + j * step]);
+    out[x] = sum;
+  }
+}
+
+void ApplyContrastRowImpl(const float* HWY_RESTRICT in, const float* HWY_RESTRICT mean_above,
+                          const float* HWY_RESTRICT sd_above, const float* HWY_RESTRICT mean_below,
+                          const float* HWY_RESTRICT sd_below, float t, const ContrastGain& gain, int n,
+                          float* HWY_RESTRICT out) {
+  const DF d;
+  const int N = static_cast<int>(hn::Lanes(d));
+  const VF vt = hn::Set(d, t);
+  const VF target = hn::Set(d, gain.target);
+  const VF epsilon = hn::Set(d, gain.epsilon);
+  const VF max_gain = hn::Set(d, gain.max_gain);
+  const VF center = hn::Set(d, gain.center);
+  const VF one = hn::Set(d, 1.0f);
+  for (int x = 0; x < n; x += N) {
+    const VF ma = hn::Load(d, mean_above + x);
+    const VF sa = hn::Load(d, sd_above + x);
+    const VF m = hn::MulAdd(vt, hn::Sub(hn::Load(d, mean_below + x), ma), ma);
+    const VF sd = hn::MulAdd(vt, hn::Sub(hn::Load(d, sd_below + x), sa), sa);
+    const VF g = hn::Min(hn::Div(target, hn::Add(sd, epsilon)), max_gain);
+    const VF v = hn::MulAdd(hn::Sub(hn::Load(d, in + x), m), g, center);
+    hn::Store(hn::Min(hn::Max(v, hn::Zero(d)), one), d, out + x);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -539,6 +613,13 @@ HWY_INLINE void GradientSpan(DF d, const Plane& g, int y, int x0, int x1, float*
 // recurrence instead of one exp() per sample.
 inline void GaussianSamples(double center, double c, int i0, int i1, float* out) {
   if (i1 < i0) return;
+  // With a window much narrower than the range, g(i0) would underflow to zero
+  // and the ratio could overflow, which gives zeros or NaN instead of samples.
+  const double farthest = std::max(std::fabs(i0 - center), std::fabs(i1 - center));
+  if (farthest * farthest * c > 700) {
+    for (int i = i0; i <= i1; ++i) out[i - i0] = static_cast<float>(std::exp(-(i - center) * (i - center) * c));
+    return;
+  }
   double t = i0 - center;
   double g = std::exp(-t * t * c);
   double ratio = std::exp(-c * (2 * t + 1));  // g(i + 1) / g(i)
@@ -618,7 +699,10 @@ void OrientationHistogramImpl(const Plane& g, const OrientationWindow& win, floa
       const VF bin = hn::Floor(hn::Sub(fbin, half));
       const VF rbin = hn::Sub(hn::Sub(fbin, bin), half);
       const VF w1 = hn::Mul(wm, rbin);
-      hn::Store(hn::Add(hn::ConvertTo(di, bin), hn::Set(di, 1)), di, bin_buf);
+      // The angle is NaN where the image has NaN, infinite or huge values: the
+      // clamp keeps the index inside the histogram. It has no effect otherwise.
+      const auto index = hn::Add(hn::ConvertTo(di, bin), hn::Set(di, 1));
+      hn::Store(hn::Min(hn::Max(index, hn::Zero(di)), hn::Set(di, kBins)), di, bin_buf);
       hn::Store(hn::Sub(wm, w1), d, w0_buf);
       hn::Store(w1, d, w1_buf);
       for (int i = 0; i < count; ++i, ++sample) {
@@ -692,6 +776,14 @@ struct RowSamples {
   float* s11;
 };
 
+// std::swap does not accept SVE vectors (sizeless types) with libstdc++.
+template <class V>
+HWY_INLINE void SwapVec(V& a, V& b) {
+  const V t = a;
+  a = b;
+  b = t;
+}
+
 // Accumulates the n samples of one row into `cells` (phase 2).
 HWY_INLINE void AccumulateRow(DO dO, const RowSamples& r, int n, float* HWY_RESTRICT cells, int& cur_cell,
                               hn::Vec<DO>& a00, hn::Vec<DO>& a01, hn::Vec<DO>& a10, hn::Vec<DO>& a11,
@@ -711,10 +803,10 @@ HWY_INLINE void AccumulateRow(DO dO, const RowSamples& r, int n, float* HWY_REST
       a10 = hn::MulAdd(t, hn::Set(dO, r.s10[o]), a10);
       a11 = hn::MulAdd(t, hn::Set(dO, r.s11[o]), a11);
       // The next sample uses the other set of accumulators.
-      std::swap(a00, b00);
-      std::swap(a01, b01);
-      std::swap(a10, b10);
-      std::swap(a11, b11);
+      SwapVec(a00, b00);
+      SwapVec(a01, b01);
+      SwapVec(a10, b10);
+      SwapVec(a11, b11);
     } else {
       float* p = cells + cell * kNBO;
       const float w0 = r.w0[o], w1 = r.w1[o];
@@ -928,6 +1020,9 @@ HWY_EXPORT(SubtractRowsImpl);
 HWY_EXPORT(DownsampleRowImpl);
 HWY_EXPORT(StreamRowImpl);
 HWY_EXPORT(StreamCopyImpl);
+HWY_EXPORT(AccumulateMomentsImpl);
+HWY_EXPORT(ConvolveSymmetricImpl);
+HWY_EXPORT(ApplyContrastRowImpl);
 HWY_EXPORT(BlurRowImpl);
 HWY_EXPORT(BlurRowPairImpl);
 HWY_EXPORT(BlurRowQuadImpl);
@@ -971,6 +1066,19 @@ void StreamRow(const float* src, int n, float* dst) { HWY_DYNAMIC_DISPATCH(Strea
 void StreamCopy(const float* src, std::size_t n, float* dst) { HWY_DYNAMIC_DISPATCH(StreamCopyImpl)(src, n, dst); }
 
 void FlushStream() { hwy::FlushStream(); }
+
+void AccumulateMoments(const float* in, const float* ref, int n, float* s1, float* s2) {
+  HWY_DYNAMIC_DISPATCH(AccumulateMomentsImpl)(in, ref, n, s1, s2);
+}
+
+void ConvolveSymmetric(const double* in, std::ptrdiff_t step, const double* kernel, int radius, int n, double* out) {
+  HWY_DYNAMIC_DISPATCH(ConvolveSymmetricImpl)(in, step, kernel, radius, n, out);
+}
+
+void ApplyContrastRow(const float* in, const float* mean_above, const float* sd_above, const float* mean_below,
+                      const float* sd_below, float t, const ContrastGain& gain, int n, float* out) {
+  HWY_DYNAMIC_DISPATCH(ApplyContrastRowImpl)(in, mean_above, sd_above, mean_below, sd_below, t, gain, n, out);
+}
 
 std::size_t BlurRowScratchSize(int columns, int radius) {
   // Four vertical-pass buffers (BlurRowQuad) and the offset of the first.

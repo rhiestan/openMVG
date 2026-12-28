@@ -60,14 +60,16 @@ public:
       int num_scales = 3,
       float edge_threshold = 10.0f,
       float peak_threshold = 0.04f,
-      bool root_sift = true
+      bool root_sift = true,
+      bool local_contrast = false
     ):
       _first_octave(first_octave),
       _num_octaves(num_octaves),
       _num_scales(num_scales),
       _edge_threshold(edge_threshold),
       _peak_threshold(peak_threshold),
-      _root_sift(root_sift) {}
+      _root_sift(root_sift),
+      _local_contrast(local_contrast) {}
 
     template<class Archive>
     inline void serialize( Archive & ar );
@@ -79,6 +81,7 @@ public:
     float _edge_threshold;  // Max ratio of Hessian eigenvalues
     float _peak_threshold;  // Min contrast
     bool _root_sift;        // see [1]
+    bool _local_contrast;   // Boost the local contrast (Wallis filter) before SIFT
   };
 
   //--
@@ -91,6 +94,8 @@ public:
   ):Image_describer(), _params(params), _bOrientation(bOrientation)
   {
   }
+
+  const Params & GetParams() const { return _params; }
 
   bool Set_configuration_preset(EDESCRIBER_PRESET preset) override
   {
@@ -150,6 +155,7 @@ public:
     if (_params._edge_threshold >= 0)
       params.edge_threshold = _params._edge_threshold;
     params.upright = !_bOrientation;
+    params.contrast_normalization = _params._local_contrast;
 
     // A Sift object must not be shared between threads, and Describe may be
     // called concurrently (e.g. one image per thread), so use one per call.

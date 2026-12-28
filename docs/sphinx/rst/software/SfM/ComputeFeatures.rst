@@ -44,6 +44,15 @@ Arguments description:
       - 0: (default, rotation invariance) 
       - 1: extract upright feature (orientation angle = 0°)
 
+  - **[-c|--localContrast]**
+
+    - Boost the local contrast of the image before the features are extracted (only for the method SIFT). It finds more features on smooth, low-texture surfaces, but it also amplifies noise there, and extraction and matching take longer.
+
+      - 0: (default)
+      - 1: normalize the local contrast (Wallis filter)
+
+    - The setting is stored in image_describer.json. Without ``-f 1``, the setting of an existing file is used.
+
   - **[-p|--describerPreset]**
 
     - Used to control the Image_describer configuration:

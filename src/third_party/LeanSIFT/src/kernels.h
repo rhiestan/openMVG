@@ -106,6 +106,28 @@ void BlurRowQuad(const float* const* rows, int radius, const float* kernel, int 
 void FindExtremaRow(const float* const* prev, const float* const* cur, const float* const* next, int xb, int xe,
                     float threshold, std::vector<std::int32_t>& out);
 
+/// For x < n, with d = in[x] - ref[x]: s1[x] += d and s2[x] += d * d.
+void AccumulateMoments(const float* in, const float* ref, int n, float* s1, float* s2);
+
+/// Symmetric convolution in double precision: for x < n,
+///   out[x] = kernel[0] * in[x] + sum of kernel[j] * (in[x - j * step] + in[x + j * step]), 1 <= j <= radius.
+/// `in` and `out` need not be aligned; only the values in the formula are read.
+void ConvolveSymmetric(const double* in, std::ptrdiff_t step, const double* kernel, int radius, int n, double* out);
+
+struct ContrastGain {
+  float target;    // wanted standard deviation
+  float epsilon;   // added to the local standard deviation
+  float max_gain;
+  float center;    // value the local mean is mapped to
+};
+
+/// One row of the local contrast normalization. The local mean m and standard
+/// deviation sd are interpolated between the rows above (weight 1 - t) and
+/// below (weight t); for x < n,
+///   out = clamp((in - m) * min(target / (sd + epsilon), max_gain) + center, 0, 1).
+void ApplyContrastRow(const float* in, const float* mean_above, const float* sd_above, const float* mean_below,
+                      const float* sd_below, float t, const ContrastGain& gain, int n, float* out);
+
 // ---- Keypoint operations -----------------------------------------------------
 
 /// Geometry of the orientation histogram of one keypoint, in octave pixels.

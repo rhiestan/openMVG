@@ -2,8 +2,8 @@
 # (clang) and macOS (AppleClang, arm64).
 # Pushing a tag v* additionally publishes the packages as a GitHub release.
 #
-# Only the bundled dependencies are used (src/third_party, src/dependencies
-# and Google Highway fetched by LeanSIFT), so the binaries do not depend on
+# Only the bundled dependencies are used (src/third_party, src/dependencies;
+# some, like Google Highway for LeanSIFT, are git submodules), so the binaries do not depend on
 # system libraries other than the C/C++ runtime. The OpenMP runtime (LLVM's
 # libomp) is bundled with all packages; on macOS it is Homebrew's. No GUI (Qt5), OpenGL or OpenCV programs are built.
 #

@@ -1,4 +1,5 @@
 add_library(lsift
+  contrast.cpp
   executor.cpp
   kernels.cpp
   sift.cpp)

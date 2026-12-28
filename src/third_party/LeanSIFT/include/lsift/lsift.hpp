@@ -18,7 +18,9 @@ inline constexpr int kDescriptorSize = 128;
 
 enum class PixelType {
   U8,   ///< 8-bit grayscale, mapped to [0, 1] by dividing by 255
-  F32,  ///< 32-bit float grayscale, expected in [0, 1]
+  /// 32-bit float grayscale, expected in [0, 1]. NaN, infinity and huge values
+  /// are safe, but the features near them are meaningless.
+  F32,
 };
 
 /// A non-owning view of a grayscale image.
@@ -37,7 +39,8 @@ struct ImageView {
   }
 };
 
-/// SIFT parameters. Names and meaning follow VLFeat's vl_sift.
+/// SIFT parameters. Names and meaning follow VLFeat's vl_sift, except for the
+/// contrast_* fields, which are an extension.
 struct Params {
   /// Index of the first octave. -1 doubles the image first, as in Lowe's
   /// paper; 0 starts at the input resolution.
@@ -67,6 +70,30 @@ struct Params {
   bool upright = false;
   /// Compute descriptors; when false only keypoints are returned.
   bool compute_descriptors = true;
+
+  // Extension that VLFeat does not have: local contrast normalization (Wallis
+  // filter) of the input image before the scale space is built. Keypoints and
+  // descriptors are then computed on
+  //   clamp((f - m) * min(contrast_target_stddev / (sd + 0.001/255), contrast_max_gain) + 127/255, 0, 1),
+  // where m and sd are the mean and standard deviation of the image f in a
+  // Gaussian window around each pixel. This finds many more keypoints on
+  // smooth, low-texture surfaces, but it also amplifies noise there, and more
+  // keypoints make matching slower. Keypoint::response and peak_threshold
+  // refer to the filtered image.
+
+  /// Normalize the local contrast. The other contrast_* values have no effect
+  /// when this is false.
+  bool contrast_normalization = false;
+  /// Standard deviation of the Gaussian window, as a fraction of the longer
+  /// image side, in (0, 1]. In pixels it is rounded down to an integer, and
+  /// even values are then increased by one: 63 for 6220x4141, 7 for 640x480.
+  double contrast_window_size = 0.01;
+  /// Standard deviation that the filter aims for in every window, for an image
+  /// in [0, 1].
+  double contrast_target_stddev = 50.0 / 255.0;
+  /// Upper limit of the gain; limits how much noise is amplified on surfaces
+  /// without texture.
+  double contrast_max_gain = 12.0;
 };
 
 /// A detected keypoint with one orientation. A location with several dominant

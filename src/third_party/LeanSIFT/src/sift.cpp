@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -30,6 +31,7 @@
 #include <string>
 #endif
 
+#include "contrast.h"
 #include "hwy/aligned_allocator.h"
 #include "kernels.h"
 #include "lsift/lsift.hpp"
@@ -244,6 +246,7 @@ struct Sift::Impl {
   Executor* exec;
 
   PlaneBuffer input_buffer;
+  detail::ContrastNormalizer contrast;
   PlaneBuffer base_buffers[2];
   std::vector<PlaneBuffer> level_buffers[2];  // kept levels of even and odd octaves
 
@@ -251,6 +254,12 @@ struct Sift::Impl {
     if (params.levels_per_octave < 1) throw std::invalid_argument("lsift: levels_per_octave must be >= 1");
     if (params.magnification <= 0 || params.window_size <= 0)
       throw std::invalid_argument("lsift: magnification and window_size must be positive");
+    // Written so that NaN fails too; the kernels need finite floats.
+    auto positive = [](double v) { return v > 0 && v <= std::numeric_limits<float>::max(); };
+    if (!positive(params.contrast_window_size) || params.contrast_window_size > 1)
+      throw std::invalid_argument("lsift: contrast_window_size must be in (0, 1]");
+    if (!positive(params.contrast_target_stddev) || !positive(params.contrast_max_gain))
+      throw std::invalid_argument("lsift: contrast_target_stddev and contrast_max_gain must be positive and finite");
     params.max_orientations = std::clamp(params.max_orientations, 1, 4);
   }
 
@@ -904,15 +913,18 @@ struct Sift::Impl {
     // that one octave's keypoints can be processed while the next octave's
     // scale space is computed.
     const bool keep_levels = !params.upright || params.compute_descriptors;
+    // The contrast normalization writes the filtered image to the input plane,
+    // so neither of the two shortcuts below applies with it.
+    const bool normalize = params.contrast_normalization;
     // A float image is read in place when it is only resampled (by the
     // kernels that stay within the row width); otherwise it is copied to a
     // padded, aligned plane.
-    const bool read_in_place = image.type == PixelType::F32 && o_min != 0 &&
+    const bool read_in_place = !normalize && image.type == PixelType::F32 && o_min != 0 &&
                                image.stride % static_cast<std::ptrdiff_t>(sizeof(float)) == 0 &&
                                reinterpret_cast<std::uintptr_t>(image.data) % alignof(float) == 0;
     // An 8-bit image that the first octave upsamples is converted row by row
     // while streaming.
-    const bool convert_streaming = image.type == PixelType::U8 && o_min == -1;
+    const bool convert_streaming = !normalize && image.type == PixelType::U8 && o_min == -1;
     if (!read_in_place && !convert_streaming) input_buffer.reserve(PlaneFloats(W, H));
     const std::size_t base_floats = std::max(PlaneFloats(ss.width(o_min + 1), ss.height(o_min + 1)),
                                              o_min > 0 ? PlaneFloats(w0, h0) : std::size_t{0});
@@ -943,6 +955,9 @@ struct Sift::Impl {
     } else if (read_in_place) {
       const std::ptrdiff_t stride = image.stride != 0 ? image.stride / static_cast<std::ptrdiff_t>(sizeof(float)) : W;
       input = Plane{const_cast<float*>(static_cast<const float*>(image.data)), W, H, stride};  // never written
+    } else if (normalize) {
+      input = input_buffer.plane(W, H);
+      contrast.Run(image, params, *exec, input);
     } else {
       input = input_buffer.plane(W, H);
       ForRows(H, RowGrain(W, 1 << 16), [&](int y0, int y1) { detail::ConvertRows(image, input, y0, y1); });
@@ -1027,6 +1042,7 @@ struct Sift::Impl {
       for (std::size_t i = b; i < e; ++i) {
         const KeyChunk& c = *chunks[i].first;
         std::copy(c.keypoints.begin(), c.keypoints.end(), out.keypoints.begin() + chunks[i].second);
+        if (c.descriptors.empty()) continue;  // also when they are not computed
         // The descriptors are not read again here: write them around the cache.
         detail::StreamCopy(c.descriptors.data(), c.descriptors.size(),
                            out.descriptors.data() + chunks[i].second * kDescriptorSize);

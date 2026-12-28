@@ -11,7 +11,38 @@
 
 #include "nonFree/sift/SIFT_describer.hpp"
 
+#include <cereal/archives/json.hpp>
 #include <cereal/types/polymorphic.hpp>
+
+namespace openMVG {
+namespace features {
+
+template<class Archive>
+inline void serializeLocalContrast( Archive & ar, bool & local_contrast )
+{
+  ar(cereal::make_nvp("local_contrast", local_contrast));
+}
+
+// Files written before this setting existed do not have it: it was off.
+inline void serializeLocalContrast( cereal::JSONInputArchive & ar, bool & local_contrast )
+{
+  try
+  {
+    ar(cereal::make_nvp("local_contrast", local_contrast));
+  }
+  catch (const cereal::RapidJSONException &)
+  {
+    throw; // The value exists, but it is not a boolean
+  }
+  catch (const cereal::Exception &)
+  {
+    ar.setNextName(nullptr); // cereal keeps the name that it did not find
+    local_contrast = false;
+  }
+}
+
+} // namespace features
+} // namespace openMVG
 
 template<class Archive>
 void openMVG::features::SIFT_Image_describer::Params::serialize( Archive & ar )
@@ -23,6 +54,7 @@ void openMVG::features::SIFT_Image_describer::Params::serialize( Archive & ar )
     cereal::make_nvp("edge_threshold",_edge_threshold),
     cereal::make_nvp("peak_threshold",_peak_threshold),
     cereal::make_nvp("root_sift",_root_sift));
+  serializeLocalContrast(ar, _local_contrast);
 }
 
 template<class Archive>
