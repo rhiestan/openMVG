@@ -176,7 +176,6 @@ jobs:
       # and bundled with the package. The build uses a copy whose install
       # name is @rpath/libomp.dylib, so that the programs find the bundled
       # copy (through their rpath @loader_path/../lib) and not Homebrew's.
-      # OpenMP_ROOT lets find_package(OpenMP) find the copy.
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -198,7 +197,16 @@ jobs:
           cmake -S src -B build $CMAKE_COMMON_ARGS \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/install" \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DOpenMP_libomp_LIBRARY="$OpenMP_ROOT/lib/libomp.dylib" \
+            -DOpenMP_C_INCLUDE_DIR="$OpenMP_ROOT/include" \
+            -DOpenMP_CXX_INCLUDE_DIR="$OpenMP_ROOT/include" \
             -DCMAKE_INSTALL_RPATH=@loader_path/../lib
+          # Without OpenMP the build succeeds, but runs on a single core.
+          if ! grep -q '^OpenMP_CXX_FLAGS:.*fopenmp' build/CMakeCache.txt \
+            || ! grep -q '^OPENMP:BOOL=ON' build/CMakeCache.txt; then
+            echo "openMVG or ceres is configured without OpenMP:"
+            grep -E '^(OPENMP|OpenMP_.*):' build/CMakeCache.txt; exit 1
+          fi
 
       # --- Common ---------------------------------------------------------------
 
@@ -265,16 +273,22 @@ jobs:
             cp "$OpenMP_ROOT/lib/libomp.dylib" "$pkg/lib/"
             cp -R "$OpenMP_ROOT/include/." "$pkg/include/"
             # Every program must load the bundled runtime.
+            n_omp=0
             for f in "$pkg"/bin/*; do
               file "$f" | grep -q Mach-O || continue
               omp_ref="$(otool -L "$f" | grep libomp || true)"
               [[ -z "$omp_ref" ]] && continue
               if [[ "$omp_ref" != *@rpath/libomp.dylib* ]] \
-                || ! otool -l "$f" | grep -q '@loader_path/../lib'; then
+                || ! otool -l "$f" | grep '@loader_path/../lib' > /dev/null; then
                 echo "$f does not use the bundled libomp:"
                 otool -L "$f"; otool -l "$f" | grep -A2 LC_RPATH; exit 1
               fi
+              n_omp=$((n_omp + 1))
             done
+            echo "$n_omp programs use the bundled libomp"
+            if [[ "$n_omp" -eq 0 ]]; then
+              echo "No program uses OpenMP"; exit 1
+            fi
           fi
 
       # Build a project against the package at its new location, to check

@@ -15,6 +15,13 @@ if (${CMAKE_VERSION} VERSION_GREATER "3.17" OR
   cmake_policy(SET CMP0100 NEW)
 endif()
 
+# find_package uses <PackageName>_ROOT (e.g. OpenMP_ROOT), also in the bundled
+# libraries, which declare older CMake versions
+if (POLICY CMP0074)
+  cmake_policy(SET CMP0074 NEW)
+  set(CMAKE_POLICY_DEFAULT_CMP0074 NEW)
+endif()
+
 include(GNUInstallDirs)
 
 # guard against in-source builds
@@ -169,6 +176,13 @@ if (OpenMVG_USE_OPENMP)
       endif()
     endif()
     list(APPEND OPENMVG_LIBRARY_DEPENDENCIES OpenMP::OpenMP_CXX)
+  else (OPENMP_FOUND)
+    message(WARNING
+      "OpenMVG_USE_OPENMP is ON, but OpenMP was not found: most of openMVG will "
+      "run on a single core. AppleClang needs LLVM's OpenMP runtime, e.g.:\n"
+      "  > brew install libomp\n"
+      "  > cmake -DOpenMP_ROOT=$(brew --prefix libomp) ...\n"
+      "(in a new build directory)")
   endif (OPENMP_FOUND)
 else (OpenMVG_USE_OPENMP)
     option(OpenMVG_USE_OPENMP "Use OpenMP for parallelization" OFF)
