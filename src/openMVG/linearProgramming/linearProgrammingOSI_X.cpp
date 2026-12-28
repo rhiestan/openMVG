@@ -216,6 +216,13 @@ bool OSI_X_SolverWrapper::solve()
   {
     si->getModelPtr()->setPerturbation(50);
     si->initialSolve();
+    if (!si->isProvenOptimal())
+    {
+      // The dual simplex rarely reports a feasible problem as infeasible, for
+      // numerical reasons. Confirm it with the primal simplex, unperturbed.
+      si->getModelPtr()->setPerturbation(100);
+      si->getModelPtr()->primal();
+    }
     return si->isProvenOptimal();
   }
   OPENMVG_LOG_ERROR << "Cannot solve if no solver is allocated";
